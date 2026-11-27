@@ -66,6 +66,7 @@ class OrderItemInline(OrderItemPreviewMixin, admin.TabularInline):
     extra = 0
     readonly_fields = [
         'variant', 'design', 'quantity', 'unit_price', 'subtotal',
+        'selected_options', 'fabric_color', 'top_color', 'bottom_color', 'print_color',
         'print_file_preview', 'print_file_download', 'design_thumbnail_preview',
     ]
     fields = readonly_fields
@@ -80,6 +81,7 @@ class OrderItemAdmin(OrderItemPreviewMixin, admin.ModelAdmin):
     search_fields = ['order__id', 'variant__sku']
     readonly_fields = [
         'order', 'variant', 'design', 'quantity', 'unit_price', 'subtotal',
+        'selected_options', 'fabric_color', 'top_color', 'bottom_color', 'print_color',
         'print_file_preview', 'print_file_download', 'design_thumbnail_preview',
     ]
 

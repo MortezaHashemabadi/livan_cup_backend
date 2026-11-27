@@ -49,7 +49,7 @@ class CartItemViewSet(viewsets.ModelViewSet):
         choice_ids = _choice_ids(data.get('selected_options'))
 
         # فقط آیتمی که همه‌ی مشخصاتش یکسان است ادغام می‌شود
-        # (محصول، طرح، آپشن‌ها، رنگ پارچه و رنگ چاپ). اگر فایل چاپ جدید
+        # (محصول، طرح، آپشن‌ها، رنگ پارچه، رنگ بالا/پایین و رنگ چاپ). اگر فایل چاپ جدید
         # فرستاده شده، آیتم جدا ساخته می‌شود تا فایل قبلی گم نشود.
         existing = None
         if not print_file:
@@ -58,6 +58,8 @@ class CartItemViewSet(viewsets.ModelViewSet):
                 design=design,
                 fabric_color=data.get('fabric_color', ''),
                 print_color=data.get('print_color', ''),
+                top_color=data.get('top_color', ''),
+                bottom_color=data.get('bottom_color', ''),
             )
             for candidate in candidates:
                 if _choice_ids(candidate.selected_options) == choice_ids:

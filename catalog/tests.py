@@ -1,155 +1,233 @@
-from django import forms
-from django.contrib import admin
-from django.db.models import Count
-from .models import Category, Attribute, AttributeValue, CategoryAttribute, Product, ProductVariant, ProductImage, \
-    VariantOptionChoice, VariantOptionGroup, ProductCard, OptionPrice
-from pricing.models import PriceTier
+import pytest
+from django.core.exceptions import ValidationError
+
+from .models import Category, Attribute, AttributeValue, CategoryAttribute, Product, ProductVariant, ProductImage
 
 
-class AttributeValueInline(admin.TabularInline):
-    model = AttributeValue
-    extra = 1
+@pytest.mark.django_db
+def test_category_slug_auto_generated():
+    category = Category.objects.create(name="لیوان کاغذی")
+    assert category.slug
 
 
-@admin.register(Attribute)
-class AttributeAdmin(admin.ModelAdmin):
-    list_display = ['name', 'slug']
-    inlines = [AttributeValueInline]
+@pytest.mark.django_db
+def test_product_slug_auto_generated():
+    category = Category.objects.create(name="لیوان کاغذی")
+    product = Product.objects.create(category=category, name="لیوان کاغذی ۸ اونسی")
+    assert product.slug
 
 
-class CategoryAttributeInline(admin.TabularInline):
-    model = CategoryAttribute
-    extra = 1
+@pytest.mark.django_db
+def test_single_value_attribute_raises_when_multiple_values_assigned():
+    category = Category.objects.create(name="لیوان کاغذی")
+    attribute = Attribute.objects.create(name="سایز", slug="size")
+    CategoryAttribute.objects.create(category=category, attribute=attribute, allow_multiple_values=False)
+    v1 = AttributeValue.objects.create(attribute=attribute, value="8oz")
+    v2 = AttributeValue.objects.create(attribute=attribute, value="10oz")
+    product = Product.objects.create(category=category, name="لیوان تست")
+    variant = ProductVariant.objects.create(product=product, sku="CUP-TEST-1")
+
+    with pytest.raises(ValidationError):
+        variant.validate_attribute_combination(attribute_value_ids=[v1.id, v2.id])
 
 
-@admin.register(Category)
-class CategoryAdmin(admin.ModelAdmin):
-    list_display = ['name', 'slug', 'parent', 'is_accessory', 'is_active']
-    inlines = [CategoryAttributeInline]
-    fields = ['name', 'slug', 'parent', 'is_accessory', 'is_active', 'description', 'image', 'price_table_axes']
+@pytest.mark.django_db
+def test_multiple_values_allowed_for_accessory_category():
+    category = Category.objects.create(name="هولدر", is_accessory=True)
+    attribute = Attribute.objects.create(name="سایز", slug="size")
+    CategoryAttribute.objects.create(category=category, attribute=attribute, allow_multiple_values=True)
+    v1 = AttributeValue.objects.create(attribute=attribute, value="8oz")
+    v2 = AttributeValue.objects.create(attribute=attribute, value="10oz")
+    product = Product.objects.create(category=category, name="هولدر چندسایز")
+    variant = ProductVariant.objects.create(product=product, sku="HOLDER-TEST-1")
+
+    variant.validate_attribute_combination(attribute_value_ids=[v1.id, v2.id])  # نباید خطا بدهد
 
 
-class ProductVariantAdminForm(forms.ModelForm):
-    class Meta:
-        model = ProductVariant
-        fields = '__all__'
+@pytest.mark.django_db
+def test_product_list_returns_only_active_products(api_client):
+    category = Category.objects.create(name="لیوان کاغذی")
+    Product.objects.create(category=category, name="فعال", is_active=True)
+    Product.objects.create(category=category, name="غیرفعال", is_active=False)
 
-    def clean_attribute_values(self):
-        values = self.cleaned_data['attribute_values']
-        if self.instance.product_id:
-            self.instance.validate_attribute_combination(attribute_value_ids=[v.id for v in values])
-        return values
+    response = api_client.get("/api/catalog/products/")
+    names = [p["name"] for p in response.data]  # ← بدون ["results"]
 
+    assert "فعال" in names
+    assert "غیرفعال" not in names
 
-class PriceTierInline(admin.TabularInline):
-    model = PriceTier
-    extra = 1
+@pytest.mark.django_db
+def test_product_detail_by_slug(api_client):
+    category = Category.objects.create(name="لیوان کاغذی")
+    product = Product.objects.create(category=category, name="لیوان کاغذی ۸ اونسی")
 
-
-# @admin.register(ProductVariant)
-# class ProductVariantAdmin(admin.ModelAdmin):
-#     form = ProductVariantAdminForm
-#
-#     list_display = [
-#         'sku',
-#         'display_attribute_values',
-#         'product',
-#         'stock_status',
-#         'available_from'
-#     ]
-#
-#     filter_horizontal = ['attribute_values', 'related_variants']
-#     inlines = [PriceTierInline]
-#
-#     @admin.display(description="Attributes")
-#     def display_attribute_values(self, obj):
-#         return ", ".join(
-#             value.value for value in obj.attribute_values.all()
-#         )
+    response = api_client.get(f"/api/catalog/products/{product.slug}/")
+    assert response.status_code == 200
+    assert response.data["name"] == "لیوان کاغذی ۸ اونسی"
 
 
-class ProductImageInline(admin.TabularInline):
-    model = ProductImage
-    extra = 1
-    fields = ['image', 'alt_text', 'is_primary', 'order']  # variants رو از صفحه‌ی جدا مدیریت می‌کنیم
+@pytest.mark.django_db
+def test_product_list_filter_by_category(api_client):
+    cat1 = Category.objects.create(name="لیوان کاغذی")
+    cat2 = Category.objects.create(name="لیوان پلاستیکی شفاف")
+    Product.objects.create(category=cat1, name="کاغذی نمونه")
+    Product.objects.create(category=cat2, name="پلاستیکی نمونه")
 
-@admin.register(ProductImage)
-class ProductImageAdmin(admin.ModelAdmin):
-    list_display = [
-        'display_variants',
-        'product',
-        'is_primary',
-        'order'
-    ]
-    list_filter = ['product']
-    filter_horizontal = ['variants']
+    response = api_client.get(f"/api/catalog/products/?category={cat1.slug}")
+    names = [p["name"] for p in response.data]  # ← بدون ["results"]
 
-    @admin.display(description="Variants")
-    def display_variants(self, obj):
-        variants = []
-        for variant in obj.variants.all():
-            attrs = ", ".join(
-                av.value for av in variant.attribute_values.all()
-            )
-            variants.append(attrs)
-
-        return " | ".join(variants)
-
-@admin.register(Product)
-class ProductAdmin(admin.ModelAdmin):
-    list_display = ['name', 'category', 'is_active']
-    inlines = [ProductImageInline]
-    fields = ['name', 'slug', 'category', 'description', 'features', 'is_active']
-
-class VariantOptionChoiceInline(admin.TabularInline):
-    model = VariantOptionChoice
-    extra = 1
-    # اگر «قیمت مرکزی» انتخاب شود، price_modifier نادیده گرفته می‌شود
-    fields = ['name', 'price_rule', 'price_modifier', 'effective_price', 'is_default', 'order']
-    readonly_fields = ['effective_price']
-
-    @admin.display(description='قیمت نهایی')
-    def effective_price(self, obj):
-        return obj.price if obj.pk else '-'
+    assert names == ["کاغذی نمونه"]
 
 
-@admin.register(OptionPrice)
-class OptionPriceAdmin(admin.ModelAdmin):
-    """قیمت مرکزی آپشن‌ها؛ تغییر قیمت این‌جا روی همه‌ی گزینه‌های متصل اثر می‌گذارد."""
-    list_display = ['name', 'price', 'choices_count', 'updated_at']
-    list_editable = ['price']
-    search_fields = ['name']
+@pytest.mark.django_db
+def test_compatible_accessories_returns_matching_size_only(api_client):
+    size_attr = Attribute.objects.create(name="سایز", slug="size")
+    size_8 = AttributeValue.objects.create(attribute=size_attr, value="8oz")
+    size_10 = AttributeValue.objects.create(attribute=size_attr, value="10oz")
 
-    def get_queryset(self, request):
-        return super().get_queryset(request).annotate(_choices_count=Count('choices'))
+    cup_category = Category.objects.create(name="لیوان کاغذی")
+    holder_category = Category.objects.create(name="هولدر", is_accessory=True)
 
-    @admin.display(description='تعداد گزینه‌های متصل', ordering='_choices_count')
-    def choices_count(self, obj):
-        return obj._choices_count
+    cup_product = Product.objects.create(category=cup_category, name="لیوان تست")
+    cup_variant = ProductVariant.objects.create(product=cup_product, sku="CUP-8OZ")
+    cup_variant.attribute_values.add(size_8)
 
+    holder_product = Product.objects.create(category=holder_category, name="هولدر تست")
+    matching_holder = ProductVariant.objects.create(product=holder_product, sku="HOLDER-8OZ")
+    matching_holder.attribute_values.add(size_8)
+    non_matching_holder = ProductVariant.objects.create(product=holder_product, sku="HOLDER-10OZ")
+    non_matching_holder.attribute_values.add(size_10)
 
-class VariantOptionGroupInline(admin.StackedInline):
-    model = VariantOptionGroup
-    extra = 1
-    inlines = [VariantOptionChoiceInline]  # جنگو nested inline نداره، جدا ثبت می‌کنیم
+    response = api_client.get(f"/api/catalog/variants/{cup_variant.id}/compatible_accessories/")
+    skus = [v["sku"] for v in response.data]
 
-
-@admin.register(VariantOptionGroup)
-class VariantOptionGroupAdmin(admin.ModelAdmin):
-    list_display = ['name', 'variant', 'is_required', 'order']
-    inlines = [VariantOptionChoiceInline]
-
-
-@admin.register(ProductVariant)
-class ProductVariantAdmin(admin.ModelAdmin):
-    form = ProductVariantAdminForm
-    list_display = ['id','sku', 'product', 'stock_status','sales_count', 'is_active']
-    filter_horizontal = ['attribute_values', 'related_variants']
-    inlines = [PriceTierInline, VariantOptionGroupInline]
-    search_fields = ['sku']
+    assert "HOLDER-8OZ" in skus
+    assert "HOLDER-10OZ" not in skus
 
 
-@admin.register(ProductCard)
-class ProductCardAdmin(admin.ModelAdmin):
-    list_display = ['name', 'category', 'price_from', 'price_to', 'is_active', 'order']
-    list_editable = ['is_active', 'order']
+@pytest.mark.django_db
+def test_only_one_primary_image_per_product():
+    category = Category.objects.create(name="لیوان کاغذی")
+    product = Product.objects.create(category=category, name="لیوان تست")
+    img1 = ProductImage.objects.create(product=product, image="test1.jpg", is_primary=True)
+    img2 = ProductImage.objects.create(product=product, image="test2.jpg", is_primary=True)
+
+    img1.refresh_from_db()
+    assert img1.is_primary is False
+    assert img2.is_primary is True
+
+@pytest.mark.django_db
+def test_related_variants_appear_in_product_detail(api_client):
+    category = Category.objects.create(name="لیوان کاغذی")
+    product1 = Product.objects.create(category=category, name="محصول اصلی")
+    product2 = Product.objects.create(category=category, name="محصول مرتبط")
+    variant1 = ProductVariant.objects.create(product=product1, sku="MAIN-1")
+    variant2 = ProductVariant.objects.create(product=product2, sku="RELATED-1")
+    variant1.related_variants.add(variant2)
+
+    response = api_client.get(f"/api/catalog/products/{product1.slug}/")
+    variant_data = response.data["variants"][0]
+    related_skus = [v["sku"] for v in variant_data["related_variants"]]
+    assert related_skus == ["RELATED-1"]
+
+
+
+# ---------- جدول مرکزی قیمت آپشن‌ها ----------
+
+from decimal import Decimal  # noqa: E402
+
+from django.core.management import call_command  # noqa: E402
+from django.db.models import ProtectedError  # noqa: E402
+
+from pricing.models import PriceTier  # noqa: E402
+from pricing.services import get_unit_price  # noqa: E402
+from .models import OptionPrice, VariantOptionGroup, VariantOptionChoice, StockStatus  # noqa: E402
+from .serializers import VariantOptionChoiceSerializer  # noqa: E402
+
+
+def _make_variant(product, sku, base=10000):
+    variant = ProductVariant.objects.create(product=product, sku=sku, stock_status=StockStatus.IN_STOCK)
+    PriceTier.objects.create(variant=variant, min_quantity=1, max_quantity=None, unit_price=base)
+    return variant
+
+
+@pytest.fixture
+def two_variants_with_central_price(db):
+    category = Category.objects.create(name="بگ پارچه‌ای")
+    product = Product.objects.create(category=category, name="بگ تست")
+    rule = OptionPrice.objects.create(name="چاپ نقره‌ای", price=5000)
+    choices = []
+    for sku in ("BAG-A", "BAG-B"):
+        variant = _make_variant(product, sku)
+        group = VariantOptionGroup.objects.create(variant=variant, name="رنگ چاپ", is_required=False)
+        choices.append(VariantOptionChoice.objects.create(group=group, name="نقره‌ای", price_rule=rule))
+    return rule, choices
+
+
+@pytest.mark.django_db
+def test_changing_central_price_updates_all_linked_choices(two_variants_with_central_price):
+    rule, (choice_a, choice_b) = two_variants_with_central_price
+    assert get_unit_price(choice_a.group.variant, 10, [choice_a.id]) == 15000
+    assert get_unit_price(choice_b.group.variant, 10, [choice_b.id]) == 15000
+
+    rule.price = 5200
+    rule.save()
+
+    assert get_unit_price(choice_a.group.variant, 10, [choice_a.id]) == 15200
+    assert get_unit_price(choice_b.group.variant, 10, [choice_b.id]) == 15200
+
+
+@pytest.mark.django_db
+def test_choice_without_central_price_uses_its_own_modifier(db):
+    category = Category.objects.create(name="لیوان کاغذی")
+    product = Product.objects.create(category=category, name="لیوان")
+    variant = _make_variant(product, "CUP-1", base=1000)
+    group = VariantOptionGroup.objects.create(variant=variant, name="تعداد جداره", is_required=False)
+    choice = VariantOptionChoice.objects.create(group=group, name="2 جداره", price_modifier=500)
+
+    assert choice.price == 500
+    assert get_unit_price(variant, 10, [choice.id]) == 1500
+
+
+@pytest.mark.django_db
+def test_api_exposes_effective_price_as_price_modifier(two_variants_with_central_price):
+    rule, (choice_a, _) = two_variants_with_central_price
+    rule.price = 5200
+    rule.save()
+    choice = VariantOptionChoice.objects.select_related("price_rule").get(pk=choice_a.pk)
+    data = VariantOptionChoiceSerializer(choice).data
+    assert Decimal(str(data["price_modifier"])) == 5200
+
+
+@pytest.mark.django_db
+def test_used_central_price_cannot_be_deleted(two_variants_with_central_price):
+    rule, _ = two_variants_with_central_price
+    with pytest.raises(ProtectedError):
+        rule.delete()
+
+
+@pytest.mark.django_db
+def test_add_bag_options_links_central_prices_and_keeps_admin_edits(db):
+    category = Category.objects.create(name="بگ پارچه‌ای")
+    attribute = Attribute.objects.create(name="گرماژ")
+    CategoryAttribute.objects.create(category=category, attribute=attribute, allow_multiple_values=False)
+    value = AttributeValue.objects.create(attribute=attribute, value="60 گرم")
+    product = Product.objects.create(category=category, name="بگ ۶۰ گرم")
+    variant = _make_variant(product, "BAG-60", base=10000)
+    variant.attribute_values.add(value)
+
+    call_command("add_bag_options")
+
+    basket = VariantOptionChoice.objects.get(group__variant=variant, name="زنبیلی")
+    assert basket.price_rule.name == "دسته زنبیلی — 60 گرم"
+    assert basket.price == 2500
+    assert get_unit_price(variant, 10, [basket.id]) == 12500
+
+    # قیمتی که در ادمین عوض شده، با اجرای دوباره‌ی دستور برنمی‌گردد
+    OptionPrice.objects.filter(pk=basket.price_rule_id).update(price=2700)
+    call_command("add_bag_options")
+
+    basket.refresh_from_db()
+    assert basket.price == 2700
+    assert get_unit_price(variant, 10, [basket.id]) == 12700
+    assert VariantOptionChoice.objects.filter(group__variant=variant, name="زنبیلی").count() == 1

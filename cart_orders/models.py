@@ -31,6 +31,9 @@ class CartItem(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     fabric_color = models.CharField(max_length=100, blank=True)
     print_color = models.CharField(max_length=100, blank=True)
+    # بگ دو تکه: رنگ پارچه‌ی بالا و پایین (هر دو یا هیچ‌کدام)
+    top_color = models.CharField(max_length=100, blank=True)
+    bottom_color = models.CharField(max_length=100, blank=True)
 
 
 class OrderStatus(models.TextChoices):
@@ -69,3 +72,6 @@ class OrderItem(models.Model):
     subtotal = models.DecimalField(max_digits=12, decimal_places=0)
     fabric_color = models.CharField(max_length=100, blank=True)
     print_color = models.CharField(max_length=100, blank=True)
+    # بگ دو تکه: رنگ پارچه‌ی بالا و پایین (هر دو یا هیچ‌کدام)
+    top_color = models.CharField(max_length=100, blank=True)
+    bottom_color = models.CharField(max_length=100, blank=True)

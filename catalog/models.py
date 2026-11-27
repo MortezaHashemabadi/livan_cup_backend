@@ -166,11 +166,35 @@ class VariantOptionGroup(models.Model):
         return f"{self.variant.sku} — {self.name}"
 
 
+class OptionPrice(models.Model):
+    """
+    قیمت مرکزی یک آپشن، مثلاً «چاپ نقره‌ای» یا «دسته زنبیلی — 90 گرم».
+    گزینه‌هایی که به این قیمت وصل‌اند (VariantOptionChoice.price_rule)
+    همه با تغییر یک عدد در این‌جا آپدیت می‌شوند.
+    """
+    name = models.CharField(max_length=150, unique=True)
+    price = models.DecimalField(max_digits=10, decimal_places=0, default=0)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['name']
+        verbose_name = 'قیمت آپشن'
+        verbose_name_plural = 'قیمت آپشن‌ها'
+
+    def __str__(self):
+        return f"{self.name} ({self.price})"
+
+
 class VariantOptionChoice(models.Model):
     """انتخاب داخل گروه: مثلاً «2 جداره» با قیمت اضافه‌ی ۵۰۰ تومان"""
     group = models.ForeignKey(VariantOptionGroup, on_delete=models.CASCADE, related_name='choices')
     name = models.CharField(max_length=100)   # "2 جداره"
+    # قیمت اختصاصی این گزینه؛ فقط وقتی استفاده می‌شود که price_rule خالی باشد
     price_modifier = models.DecimalField(max_digits=10, decimal_places=0, default=0)
+    # اگر وصل باشد، قیمت از جدول مرکزی خوانده می‌شود و price_modifier نادیده است
+    price_rule = models.ForeignKey(
+        OptionPrice, null=True, blank=True, on_delete=models.PROTECT, related_name='choices'
+    )
     is_default = models.BooleanField(default=False)
     order = models.PositiveSmallIntegerField(default=0)
 
@@ -178,9 +202,14 @@ class VariantOptionChoice(models.Model):
         ordering = ['order']
         unique_together = ('group', 'name')
 
+    @property
+    def price(self):
+        """قیمت نهایی: قیمت مرکزی اگر وصل باشد، وگرنه price_modifier."""
+        return self.price_rule.price if self.price_rule_id else self.price_modifier
+
     def __str__(self):
-        sign = "+" if self.price_modifier >= 0 else ""
-        return f"{self.name} ({sign}{self.price_modifier})"
+        sign = "+" if self.price >= 0 else ""
+        return f"{self.name} ({sign}{self.price})"
 
 
 class ProductCard(models.Model):

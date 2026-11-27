@@ -1,103 +1,155 @@
-# catalog/management/commands/add_bag_options.py
-
-from django.core.management.base import BaseCommand
-from django.db import transaction
-
-from catalog.models import OptionPrice, ProductVariant, VariantOptionGroup, VariantOptionChoice
-
-
-# مقدارهای اولیه (seed). قیمت‌ها در جدول «قیمت آپشن‌ها» نگهداری می‌شوند و
-# این اعداد فقط وقتی استفاده می‌شوند که آن ردیف هنوز وجود نداشته باشد؛
-# یعنی اجرای دوباره‌ی دستور قیمتی را که در پنل ادمین عوض کرده‌ای بازنویسی نمی‌کند.
-HANDLE_PRICES = {
-    '40': 2500,
-    '60': 2500,
-    '90': 3500,
-}
-
-PRINT_COLORS = [
-    ('معمولی', 4500, True),
-    ('نقره‌ای', 5000, False),
-    ('فسفری', 5500, False),
-    ('طلایی', 5800, False),
-    ('سفید', 6000, False),
-]
-
-TWO_COLOR_PRICE_NAME = 'دو رنگ (رنگ بالا و پایین متفاوت)'
-TWO_COLOR_PRICE = 5000
+from django import forms
+from django.contrib import admin
+from django.db.models import Count
+from .models import Category, Attribute, AttributeValue, CategoryAttribute, Product, ProductVariant, ProductImage, \
+    VariantOptionChoice, VariantOptionGroup, ProductCard, OptionPrice
+from pricing.models import PriceTier
 
 
-def central_price(name, price):
-    return OptionPrice.objects.get_or_create(name=name, defaults={'price': price})[0]
+class AttributeValueInline(admin.TabularInline):
+    model = AttributeValue
+    extra = 1
 
 
-def ensure_choice(group, name, rule, is_default, order):
-    """گزینه را می‌سازد و (در صورت وجود) به قیمت مرکزی وصل می‌کند؛ بقیه‌ی فیلدها دست نمی‌خورد."""
-    choice, _ = VariantOptionChoice.objects.get_or_create(
-        group=group, name=name,
-        defaults={'price_modifier': 0, 'price_rule': rule, 'is_default': is_default, 'order': order},
-    )
-    if choice.price_rule_id != (rule.id if rule else None):
-        choice.price_rule = rule
-        choice.save(update_fields=['price_rule'])
-    return choice
+@admin.register(Attribute)
+class AttributeAdmin(admin.ModelAdmin):
+    list_display = ['name', 'slug']
+    inlines = [AttributeValueInline]
 
 
-class Command(BaseCommand):
-    help = "اضافه کردن option groups به همه‌ی واریانت‌های بگ و وصل کردن آن‌ها به قیمت‌های مرکزی"
+class CategoryAttributeInline(admin.TabularInline):
+    model = CategoryAttribute
+    extra = 1
 
-    @transaction.atomic
-    def handle(self, *args, **kwargs):
-        bag_variants = ProductVariant.objects.filter(
-            product__category__name__icontains='بگ'
-        ).prefetch_related('attribute_values__attribute')
 
-        self.stdout.write(f"{bag_variants.count()} واریانت بگ پیدا شد")
+@admin.register(Category)
+class CategoryAdmin(admin.ModelAdmin):
+    list_display = ['name', 'slug', 'parent', 'is_accessory', 'is_active']
+    inlines = [CategoryAttributeInline]
+    fields = ['name', 'slug', 'parent', 'is_accessory', 'is_active', 'description', 'image', 'price_table_axes']
 
-        two_color_rule = central_price(TWO_COLOR_PRICE_NAME, TWO_COLOR_PRICE)
-        print_rules = {
-            name: central_price(f"چاپ {name}", price) for name, price, _ in PRINT_COLORS
-        }
 
-        for variant in bag_variants:
-            # پیدا کردن گرماژ از attribute_values
-            weight = None
-            for av in variant.attribute_values.all():
-                if av.attribute.name == 'گرماژ':
-                    weight = av.value.replace('گرم', '').strip()
-                    break
+class ProductVariantAdminForm(forms.ModelForm):
+    class Meta:
+        model = ProductVariant
+        fields = '__all__'
 
-            if weight not in HANDLE_PRICES:
-                self.stdout.write(self.style.WARNING(
-                    f"  ! {variant.sku}: گرماژ «{weight}» شناخته نشد؛ رد شد"
-                ))
-                continue
+    def clean_attribute_values(self):
+        values = self.cleaned_data['attribute_values']
+        if self.instance.product_id:
+            self.instance.validate_attribute_combination(attribute_value_ids=[v.id for v in values])
+        return values
 
-            self.stdout.write(f"  → {variant.sku} (گرماژ: {weight})")
 
-            # ── گروه ۱: نوع دستگیره ──
-            handle_group, _ = VariantOptionGroup.objects.get_or_create(
-                variant=variant, name='نوع دستگیره',
-                defaults={'is_required': True, 'order': 0},
+class PriceTierInline(admin.TabularInline):
+    model = PriceTier
+    extra = 1
+
+
+# @admin.register(ProductVariant)
+# class ProductVariantAdmin(admin.ModelAdmin):
+#     form = ProductVariantAdminForm
+#
+#     list_display = [
+#         'sku',
+#         'display_attribute_values',
+#         'product',
+#         'stock_status',
+#         'available_from'
+#     ]
+#
+#     filter_horizontal = ['attribute_values', 'related_variants']
+#     inlines = [PriceTierInline]
+#
+#     @admin.display(description="Attributes")
+#     def display_attribute_values(self, obj):
+#         return ", ".join(
+#             value.value for value in obj.attribute_values.all()
+#         )
+
+
+class ProductImageInline(admin.TabularInline):
+    model = ProductImage
+    extra = 1
+    fields = ['image', 'alt_text', 'is_primary', 'order']  # variants رو از صفحه‌ی جدا مدیریت می‌کنیم
+
+@admin.register(ProductImage)
+class ProductImageAdmin(admin.ModelAdmin):
+    list_display = [
+        'display_variants',
+        'product',
+        'is_primary',
+        'order'
+    ]
+    list_filter = ['product']
+    filter_horizontal = ['variants']
+
+    @admin.display(description="Variants")
+    def display_variants(self, obj):
+        variants = []
+        for variant in obj.variants.all():
+            attrs = ", ".join(
+                av.value for av in variant.attribute_values.all()
             )
-            ensure_choice(handle_group, 'پانچ', None, True, 0)
-            basket_rule = central_price(f"دسته زنبیلی — {weight} گرم", HANDLE_PRICES[weight])
-            ensure_choice(handle_group, 'زنبیلی', basket_rule, False, 1)
+            variants.append(attrs)
 
-            # ── گروه ۲: رنگ چاپ ──
-            color_group, _ = VariantOptionGroup.objects.get_or_create(
-                variant=variant, name='رنگ چاپ',
-                defaults={'is_required': True, 'order': 2},
-            )
-            for i, (name, _price, is_default) in enumerate(PRINT_COLORS):
-                ensure_choice(color_group, name, print_rules[name], is_default, i)
+        return " | ".join(variants)
 
-            # ── گروه ۳: تعداد رنگ ──
-            count_group, _ = VariantOptionGroup.objects.get_or_create(
-                variant=variant, name='تعداد رنگ',
-                defaults={'is_required': True, 'order': 1},
-            )
-            ensure_choice(count_group, 'تک رنگ', None, True, 0)
-            ensure_choice(count_group, 'دو رنگ', two_color_rule, False, 1)
+@admin.register(Product)
+class ProductAdmin(admin.ModelAdmin):
+    list_display = ['name', 'category', 'is_active']
+    inlines = [ProductImageInline]
+    fields = ['name', 'slug', 'category', 'description', 'features', 'is_active']
 
-        self.stdout.write(self.style.SUCCESS("✅ تموم شد"))
+class VariantOptionChoiceInline(admin.TabularInline):
+    model = VariantOptionChoice
+    extra = 1
+    # اگر «قیمت مرکزی» انتخاب شود، price_modifier نادیده گرفته می‌شود
+    fields = ['name', 'price_rule', 'price_modifier', 'effective_price', 'is_default', 'order']
+    readonly_fields = ['effective_price']
+
+    @admin.display(description='قیمت نهایی')
+    def effective_price(self, obj):
+        return obj.price if obj.pk else '-'
+
+
+@admin.register(OptionPrice)
+class OptionPriceAdmin(admin.ModelAdmin):
+    """قیمت مرکزی آپشن‌ها؛ تغییر قیمت این‌جا روی همه‌ی گزینه‌های متصل اثر می‌گذارد."""
+    list_display = ['name', 'price', 'choices_count', 'updated_at']
+    list_editable = ['price']
+    search_fields = ['name']
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).annotate(_choices_count=Count('choices'))
+
+    @admin.display(description='تعداد گزینه‌های متصل', ordering='_choices_count')
+    def choices_count(self, obj):
+        return obj._choices_count
+
+
+class VariantOptionGroupInline(admin.StackedInline):
+    model = VariantOptionGroup
+    extra = 1
+    inlines = [VariantOptionChoiceInline]  # جنگو nested inline نداره، جدا ثبت می‌کنیم
+
+
+@admin.register(VariantOptionGroup)
+class VariantOptionGroupAdmin(admin.ModelAdmin):
+    list_display = ['name', 'variant', 'is_required', 'order']
+    inlines = [VariantOptionChoiceInline]
+
+
+@admin.register(ProductVariant)
+class ProductVariantAdmin(admin.ModelAdmin):
+    form = ProductVariantAdminForm
+    list_display = ['id','sku', 'product', 'stock_status','sales_count', 'is_active']
+    filter_horizontal = ['attribute_values', 'related_variants']
+    inlines = [PriceTierInline, VariantOptionGroupInline]
+    search_fields = ['sku']
+
+
+@admin.register(ProductCard)
+class ProductCardAdmin(admin.ModelAdmin):
+    list_display = ['name', 'category', 'price_from', 'price_to', 'is_active', 'order']
+    list_editable = ['is_active', 'order']
