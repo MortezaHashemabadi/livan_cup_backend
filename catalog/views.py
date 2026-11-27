@@ -1,132 +1,232 @@
-from rest_framework import viewsets, permissions
-from rest_framework.decorators import action
-from rest_framework.response import Response
-from .models import Category, Product, ProductVariant, ProductCard
-from .serializers import CategorySerializer, ProductSerializer, ProductVariantSerializer, ProductCardSerializer
+from django.core.exceptions import ValidationError
+from django.db import models
+from django.utils.text import slugify
 
 
-class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
-    permission_classes = [permissions.AllowAny]
-    queryset = Category.objects.filter(is_active=True)
-    serializer_class = CategorySerializer
+class Category(models.Model):
+    name = models.CharField(max_length=100)
+    slug = models.SlugField(max_length=120, unique=True, blank=True)
+    parent = models.ForeignKey('self', on_delete=models.CASCADE, null=True, blank=True, related_name='children')
+    is_accessory = models.BooleanField(default=False)  # True برای هولدر/جعبه/درب
+    is_active = models.BooleanField(default=True)
+    description = models.CharField(max_length=255, blank=True)
+    image = models.ImageField(upload_to='categories/', blank=True, null=True)
+    price_table_axes = models.JSONField(null=True, blank=True)
+
+    class Meta:
+        verbose_name_plural = "Categories"
+
+    def save(self, *args, **kwargs):
+        if not self.slug:
+            self.slug = slugify(self.name, allow_unicode=True)
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return self.name
 
 
-class ProductViewSet(viewsets.ReadOnlyModelViewSet):
-    permission_classes = [permissions.AllowAny]
-    queryset = (
-        Product.objects.filter(is_active=True)
-        .select_related('category')
-        .prefetch_related('variants__attribute_values__attribute', 'variants__price_tiers')
-    )
-    serializer_class = ProductSerializer
-    lookup_field = 'slug'
+class Attribute(models.Model):
+    name = models.CharField(max_length=100)  # سایز، تعداد جداره، نوع سطح، تکسچر
+    slug = models.SlugField(max_length=120, unique=True, blank=True)
 
-    @action(detail=True, methods=['get'], url_path='listed-variants')
-    def listed_variants(self, request, slug=None):
-        """فقط واریانت‌هایی که is_listed=True دارن — برای صفحه‌ی لیست محصولات"""
-        product = self.get_object()
-        variants = product.variants.filter(is_active=True, is_listed=True)
-        return Response(ProductVariantSerializer(variants, many=True).data)
+    def save(self, *args, **kwargs):
+        if not self.slug:
+            self.slug = slugify(self.name, allow_unicode=True)
+        super().save(*args, **kwargs)
 
-    def get_queryset(self):
-        qs = super().get_queryset()
-        category_slug = self.request.query_params.get('category')
-        if category_slug:
-            from .models import Category
-            # پیدا کردن کتگوری انتخابی
-            try:
-                category = Category.objects.get(slug=category_slug)
-            except Category.DoesNotExist:
-                return qs.none()
-
-            # جمع‌آوری ID خودش + همه‌ی زیرمجموعه‌هاش (یه سطح)
-            category_ids = [category.id]
-            children_ids = list(
-                Category.objects.filter(parent=category).values_list('id', flat=True)
-            )
-            category_ids.extend(children_ids)
-
-            qs = qs.filter(category_id__in=category_ids)
-        return qs
+    def __str__(self):
+        return self.name
 
 
-class ProductVariantViewSet(viewsets.ReadOnlyModelViewSet):
-    permission_classes = [permissions.AllowAny]
-    queryset = ProductVariant.objects.filter(is_active=True)
-    serializer_class = ProductVariantSerializer
+class AttributeValue(models.Model):
+    attribute = models.ForeignKey(Attribute, on_delete=models.CASCADE, related_name='values')
+    value = models.CharField(max_length=100)  # "8oz"، "2 جداره"، "گلاسه"، "کرکره‌ای"
 
-    @action(detail=True, methods=['get'])
-    def compatible_accessories(self, request, pk=None):
-        """با گرفتن یه Variant لیوان، هولدر/جعبه/دربِ هم‌سایزش رو برمی‌گردونه"""
-        variant = self.get_object()
-        size_values = variant.attribute_values.filter(attribute__slug='size')
-        accessories = ProductVariant.objects.filter(
-            attribute_values__in=size_values,
-            product__category__is_accessory=True,
-            is_active=True,
-        ).distinct()
-        return Response(ProductVariantSerializer(accessories, many=True).data)
+    class Meta:
+        unique_together = ('attribute', 'value')
 
-    @action(detail=False, methods=['get'], url_path='top-selling')
-    def top_selling(self, request):
-        variants = (
-            ProductVariant.objects.filter(is_active=True, sales_count__gt=0)
-            .select_related('product')  # ← مهمه
-            .order_by('-sales_count')[:10]
+    def __str__(self):
+        return f"{self.attribute.name}: {self.value}"
+
+
+class CategoryAttribute(models.Model):
+    category = models.ForeignKey(Category, on_delete=models.CASCADE, related_name='category_attributes')
+    attribute = models.ForeignKey(Attribute, on_delete=models.CASCADE)
+    is_required = models.BooleanField(default=True)
+    allow_multiple_values = models.BooleanField(default=False)  # True برای سایزِ هولدر/جعبه/درب
+
+    class Meta:
+        unique_together = ('category', 'attribute')
+
+    def __str__(self):
+        return f"{self.category.name} - {self.attribute.name}"
+
+
+class Product(models.Model):
+    category = models.ForeignKey(Category, on_delete=models.CASCADE, related_name='products')
+    name = models.CharField(max_length=255)
+    slug = models.SlugField(max_length=280, unique=True, blank=True)
+    description = models.TextField(blank=True)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    features = models.JSONField(default=list, blank=True)
+    is_designable = models.BooleanField(default=False)
+
+    def save(self, *args, **kwargs):
+        if not self.slug:
+            self.slug = slugify(self.name, allow_unicode=True)
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return self.name
+
+
+class StockStatus(models.TextChoices):
+    IN_STOCK = "in_stock", "موجود"
+    OUT_OF_STOCK = "out_of_stock", "ناموجود"
+    COMING_SOON = "coming_soon", "به‌زودی موجود می‌شود"
+
+
+
+
+class ProductVariant(models.Model):
+    product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name='variants')
+    sku = models.CharField(max_length=64, unique=True)
+    attribute_values = models.ManyToManyField(AttributeValue, related_name='variants', blank=True)
+    stock_status = models.CharField(max_length=20, choices=StockStatus.choices, default=StockStatus.IN_STOCK)
+    available_from = models.DateField(null=True, blank=True)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    related_variants = models.ManyToManyField('self', symmetrical=False, blank=True, related_name='related_to')
+    is_designable = models.BooleanField(default=False)
+    is_listed = models.BooleanField(default=False)
+    sales_count = models.PositiveIntegerField(default=0, db_index=True)
+
+    def __str__(self):
+        values = ", ".join(
+            value.value for value in self.attribute_values.all()
         )
-        return Response(ProductVariantSerializer(variants, many=True).data)
+        return f"{self.product.name} ({values})"
 
-class ProductCardViewSet(viewsets.ReadOnlyModelViewSet):
-    permission_classes = [permissions.AllowAny]
-    lookup_field = 'slug'
-
-    def get_serializer_class(self):
-        if self.action == 'list':
-            return ProductCardSerializer
-        return ProductSerializer
-
-    def get_queryset(self):
-        if self.action == 'list':
-            return ProductCard.objects.filter(is_active=True)
-        return (
-            Product.objects.filter(is_active=True)
-            .select_related('category')
-            .prefetch_related(
-                'images',
-                'variants__price_tiers',
-                'variants__attribute_values__attribute',
-                'variants__option_groups__choices',
-                'variants__related_variants__attribute_values__attribute',
-                'variants__related_variants__images',
-            )
+    def validate_attribute_combination(self, attribute_value_ids=None):
+        ids = attribute_value_ids if attribute_value_ids is not None else list(
+            self.attribute_values.values_list('id', flat=True)
         )
-
-    def list(self, request, *args, **kwargs):
-        qs = ProductCard.objects.filter(is_active=True)
-
-        category_slug = request.query_params.get('category')
-        if category_slug:
-            try:
-                category = Category.objects.get(slug=category_slug)
-                category_ids = [category.id] + list(
-                    Category.objects.filter(parent=category).values_list('id', flat=True)
+        values = AttributeValue.objects.filter(id__in=ids).select_related('attribute')
+        grouped = {}
+        for av in values:
+            grouped.setdefault(av.attribute_id, []).append(av)
+        for attribute_id, vals in grouped.items():
+            cat_attr = CategoryAttribute.objects.filter(
+                category=self.product.category, attribute_id=attribute_id
+            ).first()
+            if cat_attr and not cat_attr.allow_multiple_values and len(vals) > 1:
+                raise ValidationError(
+                    f"برای «{self.product.category.name}»، مشخصه‌ی «{vals[0].attribute.name}» فقط یک مقدار می‌تواند داشته باشد."
                 )
-                qs = qs.filter(category_id__in=category_ids)
-            except Category.DoesNotExist:
-                qs = qs.none()
 
-        for key, value in request.query_params.items():
-            if key in ('category', 'ordering'):
-                continue
-            qs = qs.filter(filter_data__contains={key: value})
 
-        ordering = request.query_params.get('ordering')
-        if ordering == 'price_asc':
-            qs = qs.order_by('price_from')
-        elif ordering == 'price_desc':
-            qs = qs.order_by('-price_from')
-        else:
-            qs = qs.order_by('order')
+class ProductImage(models.Model):
+    product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name='images')
+    image = models.ImageField(upload_to='products/%Y/%m/')
+    alt_text = models.CharField(max_length=255, blank=True)
+    is_primary = models.BooleanField(default=False)
+    order = models.PositiveIntegerField(default=0)
+    variants = models.ManyToManyField(
+        ProductVariant,
+        related_name='images',
+        blank=True,
+        help_text="اگه خالی بماند، این عکس به‌عنوان عکس پیش‌فرض/عمومی محصول استفاده می‌شود.",
+    )
 
-        serializer = ProductCardSerializer(qs, many=True, context={'request': request})
-        return Response(serializer.data)
+    class Meta:
+        ordering = ['order']
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        if self.is_primary:
+            ProductImage.objects.filter(product=self.product).exclude(pk=self.pk).update(is_primary=False)
+
+    def __str__(self):
+        return f"{self.product.name} - {self.order}"
+
+
+class VariantOptionGroup(models.Model):
+    """گروه آپشن: مثلاً «تعداد جداره» یا «طرح دیواره»"""
+    variant = models.ForeignKey(ProductVariant, on_delete=models.CASCADE, related_name='option_groups')
+    name = models.CharField(max_length=100)  # "تعداد جداره"
+    is_required = models.BooleanField(default=True)
+    order = models.PositiveSmallIntegerField(default=0)
+
+    class Meta:
+        ordering = ['order']
+        unique_together = ('variant', 'name')
+
+    def __str__(self):
+        return f"{self.variant.sku} — {self.name}"
+
+
+class OptionPrice(models.Model):
+    """
+    قیمت مرکزی یک آپشن، مثلاً «چاپ نقره‌ای» یا «دسته زنبیلی — 90 گرم».
+    گزینه‌هایی که به این قیمت وصل‌اند (VariantOptionChoice.price_rule)
+    همه با تغییر یک عدد در این‌جا آپدیت می‌شوند.
+    """
+    name = models.CharField(max_length=150, unique=True)
+    price = models.DecimalField(max_digits=10, decimal_places=0, default=0)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['name']
+        verbose_name = 'قیمت آپشن'
+        verbose_name_plural = 'قیمت آپشن‌ها'
+
+    def __str__(self):
+        return f"{self.name} ({self.price})"
+
+
+class VariantOptionChoice(models.Model):
+    """انتخاب داخل گروه: مثلاً «2 جداره» با قیمت اضافه‌ی ۵۰۰ تومان"""
+    group = models.ForeignKey(VariantOptionGroup, on_delete=models.CASCADE, related_name='choices')
+    name = models.CharField(max_length=100)   # "2 جداره"
+    # قیمت اختصاصی این گزینه؛ فقط وقتی استفاده می‌شود که price_rule خالی باشد
+    price_modifier = models.DecimalField(max_digits=10, decimal_places=0, default=0)
+    # اگر وصل باشد، قیمت از جدول مرکزی خوانده می‌شود و price_modifier نادیده است
+    price_rule = models.ForeignKey(
+        OptionPrice, null=True, blank=True, on_delete=models.PROTECT, related_name='choices'
+    )
+    is_default = models.BooleanField(default=False)
+    order = models.PositiveSmallIntegerField(default=0)
+
+    class Meta:
+        ordering = ['order']
+        unique_together = ('group', 'name')
+
+    @property
+    def price(self):
+        """قیمت نهایی: قیمت مرکزی اگر وصل باشد، وگرنه price_modifier."""
+        return self.price_rule.price if self.price_rule_id else self.price_modifier
+
+    def __str__(self):
+        sign = "+" if self.price >= 0 else ""
+        return f"{self.name} ({sign}{self.price})"
+
+
+class ProductCard(models.Model):
+    name = models.CharField(max_length=255)
+    link = models.CharField(max_length=500)
+    primary_image = models.ImageField(upload_to='product_cards/%Y/%m/')
+    hover_image = models.ImageField(upload_to='product_cards/%Y/%m/', null=True, blank=True)
+    options = models.JSONField(default=list, blank=True)
+    filter_data = models.JSONField(default=dict, blank=True)
+    price_from = models.DecimalField(max_digits=12, decimal_places=0, null=True, blank=True)
+    price_to = models.DecimalField(max_digits=12, decimal_places=0, null=True, blank=True)
+    category = models.ForeignKey(Category, on_delete=models.SET_NULL, null=True, blank=True, related_name='product_cards')
+    is_active = models.BooleanField(default=True)
+    order = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ['order']
+
+    def __str__(self):
+        return self.name
