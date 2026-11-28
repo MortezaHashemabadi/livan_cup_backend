@@ -53,8 +53,11 @@ jobs:
           host: ${{ secrets.SERVER_HOST }}
           username: ${{ secrets.SERVER_USER }}
           key: ${{ secrets.SERVER_SSH_KEY }}
+          script_stop: true
           script: |
+            set -e
             cd /opt/livancups/backend
             GIT_SSH_COMMAND="ssh -i ~/.ssh/id_ed25519" git pull origin main
+            git log -1 --oneline
             cd /opt/livancups
             docker compose up -d --build backend
