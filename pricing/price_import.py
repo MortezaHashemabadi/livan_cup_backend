@@ -487,7 +487,7 @@ def parse_file(uploaded_file):
 
 
 def apply_plan(plan, *, user=None, product=None, filename="", percent=0, step=50,
-               sync_stock=False, update_cards=False):
+               sync_stock=False, update_cards=False, backup_file=""):
     """پلن را در یک تراکنش اعمال و لاگ می‌سازد."""
     from io import StringIO
 
@@ -546,6 +546,7 @@ def apply_plan(plan, *, user=None, product=None, filename="", percent=0, step=50
             rounding_step=step, sync_stock=sync_stock,
             updated_count=len(plan.changes) + len(created),
             changes=list(plan.changes) + created + card_entries,
+            backup_file=backup_file[:255],
         )
 
 

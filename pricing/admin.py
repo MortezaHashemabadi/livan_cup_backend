@@ -1,14 +1,17 @@
+import sqlite3
 from decimal import Decimal
 
 from django import forms
 from django.contrib import admin, messages
 from django.core.exceptions import PermissionDenied
+from django.http import FileResponse, Http404
 from django.shortcuts import redirect
 from django.template.response import TemplateResponse
 from django.urls import path, reverse
+from django.utils.html import format_html
 
 from catalog.models import Product
-from . import price_import
+from . import price_import, system_backup
 from .models import Discount, PriceImportLog
 
 SESSION_KEY = "price_import_plan"
@@ -86,7 +89,11 @@ def _preview_rows(plan):
 @admin.register(PriceImportLog)
 class PriceImportLogAdmin(admin.ModelAdmin):
     change_list_template = "admin/pricing/priceimportlog/change_list.html"
-    list_display = ["created_at", "user", "product", "filename", "percent", "updated_count", "rolled_back"]
+    change_form_template = "admin/pricing/priceimportlog/change_form.html"
+    list_display = [
+        "created_at", "user", "product", "filename", "percent",
+        "updated_count", "rolled_back", "restore_button",
+    ]
     list_filter = ["rolled_back", "product"]
     actions = ["rollback_selected"]
 
@@ -106,10 +113,40 @@ class PriceImportLogAdmin(admin.ModelAdmin):
     def _allowed(request):
         return request.user.is_superuser or request.user.has_perm("pricing.change_pricetier")
 
+    @admin.display(description="بازگردانی کل سیستم")
+    def restore_button(self, obj):
+        if not obj.backup_file or not system_backup.backup_exists(obj.backup_file):
+            return "—"
+        return format_html(
+            '<button type="button" class="button js-restore-backup" '
+            'data-backup="{}" data-label="{}">بازگردانی به قبل از این اکسل</button>',
+            obj.backup_file,
+            obj.filename or obj.backup_file,
+        )
+
+    def changelist_view(self, request, extra_context=None):
+        extra = dict(extra_context or {})
+        extra["system_backups"] = system_backup.list_backups() if self._allowed(request) else []
+        extra["can_restore_backup"] = self._allowed(request)
+        return super().changelist_view(request, extra_context=extra)
+
+    def change_view(self, request, object_id, form_url="", extra_context=None):
+        extra = dict(extra_context or {})
+        obj = self.get_object(request, object_id)
+        extra["backup_exists"] = bool(obj and system_backup.backup_exists(obj.backup_file))
+        extra["can_restore_backup"] = self._allowed(request)
+        return super().change_view(request, object_id, form_url=form_url, extra_context=extra)
+
     def get_urls(self):
         custom = [
             path("upload/", self.admin_site.admin_view(self.upload_view), name="pricing_priceimportlog_upload"),
             path("confirm/", self.admin_site.admin_view(self.confirm_view), name="pricing_priceimportlog_confirm"),
+            path("restore/", self.admin_site.admin_view(self.restore_view), name="pricing_priceimportlog_restore"),
+            path(
+                "backup/<str:backup_name>/download/",
+                self.admin_site.admin_view(self.download_backup_view),
+                name="pricing_priceimportlog_download_backup",
+            ),
         ]
         return custom + super().get_urls()
 
@@ -178,14 +215,59 @@ class PriceImportLogAdmin(admin.ModelAdmin):
             messages.error(request, "فایل خطا دارد و اعمال نشد؛ اول خطاها را در فایل اصلاح کن.")
             return redirect(upload_url)
 
+        product = Product.objects.filter(pk=data["product_id"]).first()
+        try:
+            backup_name = system_backup.create_backup(
+                kind="pre_import",
+                filename=data["filename"],
+                product_name=product.name if product else "",
+                username=str(request.user),
+            )
+        except Exception as exc:  # noqa: BLE001 - شکست بکاپ نباید تغییرات را بدون پشتیبان اعمال کند
+            messages.error(request, f"گرفتن بکاپ کامل سیستم قبل از اعمال خطا داد و تغییری اعمال نشد: {exc}")
+            return redirect(upload_url)
+
         log = price_import.apply_plan(
-            plan, user=request.user, product=Product.objects.filter(pk=data["product_id"]).first(),
+            plan, user=request.user, product=product,
             filename=data["filename"], percent=Decimal(data["percent"]), step=data["step"],
             sync_stock=data["sync_stock"], update_cards=data["update_cards"],
+            backup_file=backup_name,
         )
         del request.session[SESSION_KEY]
-        messages.success(request, f"{log.updated_count} واریانت بروزرسانی/ساخته شد. اگر اشتباه بود، همین آپلود را در لیست انتخاب و «برگرداندن» را بزن.")
+        messages.success(
+            request,
+            f"بکاپ کامل سیستم ({backup_name}) گرفته شد و {log.updated_count} واریانت بروزرسانی/ساخته شد. "
+            "اگر اشتباه بود، با یک دکمه از همین صفحه می‌توانی کل سیستم را به قبل از اکسل برگردانی.",
+        )
         return redirect(reverse("admin:pricing_priceimportlog_change", args=[log.pk]))
+
+    def restore_view(self, request):
+        if not self._allowed(request):
+            raise PermissionDenied
+        changelist_url = reverse("admin:pricing_priceimportlog_changelist")
+        if request.method != "POST":
+            return redirect(changelist_url)
+        backup_name = request.POST.get("backup_file", "").strip()
+        try:
+            safety_name = system_backup.restore_backup(backup_name, username=str(request.user))
+        except (ValueError, FileNotFoundError, RuntimeError, sqlite3.Error) as exc:
+            messages.error(request, f"بازگردانی کل سیستم انجام نشد: {exc}")
+            return redirect(changelist_url)
+        messages.success(
+            request,
+            f"کل سیستم با موفقیت به بکاپ «{backup_name}» برگردانده شد "
+            f"(یک بکاپ ایمنی قبل از بازگردانی هم با نام «{safety_name}» ذخیره شد).",
+        )
+        return redirect(changelist_url)
+
+    def download_backup_view(self, request, backup_name):
+        if not self._allowed(request):
+            raise PermissionDenied
+        try:
+            path = system_backup.get_backup_path(backup_name)
+        except (ValueError, FileNotFoundError) as exc:
+            raise Http404("فایل بکاپ پیدا نشد.") from exc
+        return FileResponse(open(path, "rb"), as_attachment=True, filename=path.name)
 
     @admin.action(permissions=["rollback"], description="برگرداندن قیمت‌ها به قبل از آپلود(های) انتخاب‌شده")
     def rollback_selected(self, request, queryset):

@@ -67,6 +67,7 @@ class PriceImportLog(models.Model):
     # [{variant_id, sku, tier_id, old, new, stock_old, stock_new, ...}]
     changes = models.JSONField(default=list)
     rolled_back = models.BooleanField(default=False)
+    backup_file = models.CharField(max_length=255, blank=True)
 
     class Meta:
         ordering = ['-created_at']

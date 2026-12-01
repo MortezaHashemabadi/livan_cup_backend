@@ -10,6 +10,7 @@ __pycache__/
 old_db.sqlite3
 staticfiles/
 media/
+backups/
 logs/*
 !logs/.gitkeep
 *.log

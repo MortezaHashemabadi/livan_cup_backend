@@ -77,6 +77,7 @@
     {% csrf_token %}
     <input type="hidden" name="token" value="{{ plan.token }}">
     {% if can_apply %}
+      <p style="color:#2b6cb0;">قبل از اعمال تغییرات، به‌صورت خودکار یک بکاپ کامل از دیتابیس گرفته می‌شود تا در صورت نیاز با یک دکمه برگردد.</p>
       <input type="submit" class="default" value="تأیید و اعمال">
     {% endif %}
     <a href="{% url 'admin:pricing_priceimportlog_upload' %}" class="button">انصراف / آپلود دوباره</a>

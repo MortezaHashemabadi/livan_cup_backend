@@ -1,0 +1,30 @@
+{% extends "admin/change_form.html" %}
+
+{% block content %}
+{{ block.super }}
+{% if original and backup_exists and can_restore_backup %}
+<div class="module" dir="rtl" style="margin-top:20px; padding:16px; border:1px solid #d9534f; border-radius:4px; text-align:right;">
+  <h2 style="margin-top:0; color:#b52b27;">بازگردانی کل سیستم به قبل از این اکسل</h2>
+  <p>
+    فایل بکاپ کامل دیتابیس (قبل از اعمال <strong>{{ original.filename|default:"این اکسل" }}</strong>):
+    <code>{{ original.backup_file }}</code>
+  </p>
+  <p style="color:#666;">
+    با زدن دکمه‌ی زیر، کل دیتابیس سیستم (همه‌ی قیمت‌ها، واریانت‌های ساخته‌شده، کارت‌ها و سایر تغییرات بعد از آن)
+    دقیقاً به لحظه‌ی قبل از زدن «تأیید و اعمال» برمی‌گردد. قبل از بازگردانی هم یک بکاپ ایمنی خودکار ذخیره می‌شود.
+  </p>
+  <form method="post" action="{% url 'admin:pricing_priceimportlog_restore' %}"
+        onsubmit="return confirm('مطمئن هستی؟ کل دیتابیس به لحظه قبل از اعمال این اکسل برگردانده می‌شود.');"
+        style="display:flex; gap:12px; align-items:center; flex-wrap:wrap;">
+    {% csrf_token %}
+    <input type="hidden" name="backup_file" value="{{ original.backup_file }}">
+    <button type="submit" class="button" style="background:#ba2121; color:#fff; border-color:#ba2121; font-weight:bold; padding:8px 16px; cursor:pointer;">
+      بازگردانی کل سیستم به قبل از این اکسل
+    </button>
+    <a href="{% url 'admin:pricing_priceimportlog_download_backup' original.backup_file %}" class="button">
+      دانلود فایل بکاپ
+    </a>
+  </form>
+</div>
+{% endif %}
+{% endblock %}

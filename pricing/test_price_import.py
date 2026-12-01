@@ -201,7 +201,8 @@ def test_sync_stock_follows_dashes_and_prices(bag_product):
 # ------------------------------------------------------------------ صفحه‌ی ادمین ----
 
 @pytest.mark.django_db
-def test_admin_upload_preview_and_confirm_flow(client, bag_product):
+def test_admin_upload_preview_and_confirm_flow(client, bag_product, settings, tmp_path):
+    settings.PRICE_IMPORT_BACKUP_DIR = tmp_path
     v1, _ = two_variants(bag_product)
     admin_user = User.objects.create_superuser(phone="09120000001", password="pass12345")
     client.force_login(admin_user)
@@ -333,3 +334,148 @@ def test_card_price_from_follows_cheapest_available_variant_and_rolls_back(bag_p
     card_s.refresh_from_db()
     assert card_v.price_from == 6100
     assert card_s.price_from == 7250
+
+
+# ------------------------------------------- بکاپ کامل سیستم قبل از اکسل و بازگردانی یک‌کلیکی ----
+
+@pytest.mark.django_db(transaction=True)
+def test_confirm_creates_full_backup_and_one_click_restore_reverts_system(
+    client, bag_product, settings, tmp_path
+):
+    from . import system_backup
+
+    settings.PRICE_IMPORT_BACKUP_DIR = tmp_path
+    v1 = make_variant(bag_product, "A1", "15 × 20", "مستطیلی عمودی", "40 گرم", "فلت", 4200)
+    for slug, texts in (("size", ["35 × 45"]), ("form", ["مستطیلی افقی"]), ("gram", ["60 گرم"]),
+                        ("type", ["کف کاست", "سه طرف کاست"])):
+        for text in texts:
+            AttributeValue.objects.get_or_create(attribute=bag_product.attrs[slug], value=text)
+    card = ProductCard.objects.create(
+        name="عمودی", filter_data={"شکل": "مستطیلی عمودی"},
+        link="/x", primary_image="cards/a.png", category=bag_product.category, price_from=3850,
+    )
+    Category.objects.create(name="دسته‌ی قبل از اکسل")
+
+    admin_user = User.objects.create_superuser(phone="09120000003", password="pass12345")
+    client.force_login(admin_user)
+
+    upload_url = reverse("admin:pricing_priceimportlog_upload")
+    file = SimpleUploadedFile(
+        "list.xlsx", make_workbook_bytes(),
+        content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+    preview_res = client.post(upload_url, {
+        "file": file, "product": bag_product.pk, "percent": "0",
+        "rounding_step": "50", "min_quantity": "1000",
+        "create_missing": "on", "update_cards": "on",
+    })
+    assert preview_res.status_code == 200
+
+    token = client.session["price_import_plan"]["token"]
+    confirm_res = client.post(reverse("admin:pricing_priceimportlog_confirm"), {"token": token})
+    assert confirm_res.status_code == 302
+
+    log = PriceImportLog.objects.get()
+    assert log.backup_file and system_backup.backup_exists(log.backup_file)
+    assert PriceTier.objects.get(variant=v1).unit_price == 5300
+    assert ProductVariant.objects.filter(sku="bgf-mo-35*45-flat-40gram").exists()
+    card.refresh_from_db()
+    assert card.price_from == 5300
+
+    # تغییری نامربوط بعد از اکسل هم باید با بازگردانی کامل به عقب برگردد
+    Category.objects.create(name="دسته‌ی بعد از اکسل")
+
+    detail_res = client.get(reverse("admin:pricing_priceimportlog_change", args=[log.pk]))
+    assert detail_res.status_code == 200
+    assert log.backup_file.encode() in detail_res.content
+
+    restore_res = client.post(
+        reverse("admin:pricing_priceimportlog_restore"),
+        {"backup_file": log.backup_file},
+    )
+    assert restore_res.status_code == 302
+    assert restore_res["Location"].endswith(reverse("admin:pricing_priceimportlog_changelist"))
+
+    assert PriceTier.objects.get(variant=v1).unit_price == 4200
+    assert not ProductVariant.objects.filter(sku="bgf-mo-35*45-flat-40gram").exists()
+    card.refresh_from_db()
+    assert card.price_from == 3850
+    assert Category.objects.filter(name="دسته‌ی قبل از اکسل").exists()
+    assert not Category.objects.filter(name="دسته‌ی بعد از اکسل").exists()
+    assert PriceImportLog.objects.count() == 0
+
+    backups = system_backup.list_backups()
+    assert any(b["kind"] == "pre_import" and b["name"] == log.backup_file for b in backups)
+    assert any(b["kind"] == "pre_restore" for b in backups)
+
+    changelist_res = client.get(reverse("admin:pricing_priceimportlog_changelist"))
+    assert changelist_res.status_code == 200
+    assert log.backup_file.encode() in changelist_res.content
+
+
+@pytest.mark.django_db
+def test_backup_failure_aborts_confirm_without_changing_prices(
+    client, bag_product, monkeypatch
+):
+    from . import system_backup
+
+    v1, _ = two_variants(bag_product)
+    admin_user = User.objects.create_superuser(phone="09120000004", password="pass12345")
+    client.force_login(admin_user)
+
+    file = SimpleUploadedFile(
+        "list.xlsx", make_workbook_bytes(),
+        content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+    client.post(reverse("admin:pricing_priceimportlog_upload"), {
+        "file": file, "product": bag_product.pk, "percent": "0",
+        "rounding_step": "50", "min_quantity": "1000",
+    })
+    token = client.session["price_import_plan"]["token"]
+
+    def fail_backup(**kwargs):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(system_backup, "create_backup", fail_backup)
+    res = client.post(reverse("admin:pricing_priceimportlog_confirm"), {"token": token})
+    assert res.status_code == 302
+    assert PriceTier.objects.get(variant=v1).unit_price == 4200
+    assert PriceImportLog.objects.count() == 0
+
+
+@pytest.mark.django_db
+def test_backup_download_and_restore_security(client, bag_product, settings, tmp_path):
+    from . import system_backup
+
+    settings.PRICE_IMPORT_BACKUP_DIR = tmp_path
+    name = system_backup.create_backup(kind="pre_import", filename="test.xlsx")
+
+    # کاربر بدون دسترسی اجازه ندارد
+    normal_user = User.objects.create_user(phone="09120000005", password="pass12345")
+    client.force_login(normal_user)
+    assert client.post(
+        reverse("admin:pricing_priceimportlog_restore"), {"backup_file": name}
+    ).status_code in (302, 403)
+
+    staff_no_perm = User.objects.create_user(phone="09120000006", password="pass12345", is_staff=True)
+    client.force_login(staff_no_perm)
+    assert client.post(
+        reverse("admin:pricing_priceimportlog_restore"), {"backup_file": name}
+    ).status_code == 403
+    assert client.get(
+        reverse("admin:pricing_priceimportlog_download_backup", args=[name])
+    ).status_code == 403
+
+    admin_user = User.objects.create_superuser(phone="09120000007", password="pass12345")
+    client.force_login(admin_user)
+    dl_ok = client.get(reverse("admin:pricing_priceimportlog_download_backup", args=[name]))
+    assert dl_ok.status_code == 200
+    assert b"".join(dl_ok.streaming_content).startswith(b"SQLite format 3\x00")
+    dl_ok.close()
+
+    assert client.get(
+        reverse("admin:pricing_priceimportlog_download_backup", args=["missing.sqlite3"])
+    ).status_code == 404
+    with pytest.raises(ValueError):
+        system_backup.get_backup_path("../evil.sqlite3")
+

@@ -3,3 +3,81 @@
   <li><a href="{% url 'admin:pricing_priceimportlog_upload' %}" class="addlink">آپلود لیست قیمت Excel</a></li>
   {{ block.super }}
 {% endblock %}
+
+{% block content %}
+{{ block.super }}
+{% if can_restore_backup %}
+<form id="restore-backup-form" method="post" action="{% url 'admin:pricing_priceimportlog_restore' %}" style="display:none;">
+  {% csrf_token %}
+  <input type="hidden" name="backup_file" id="restore-backup-input" value="">
+</form>
+
+<div class="module" dir="rtl" style="margin-top:24px; padding:16px; text-align:right;">
+  <h2 style="margin-top:0;">بکاپ‌های کامل سیستم (بازگردانی یک‌کلیکی)</h2>
+  <p style="color:#666;">
+    قبل از هر بار زدن «تأیید و اعمال» اکسل، یک بکاپ کامل از دیتابیس گرفته می‌شود و اینجا می‌ماند
+    (حتی بعد از بازگردانی هم قابل دسترس است).
+  </p>
+  {% if system_backups %}
+  <table style="width:100%;">
+    <thead>
+      <tr>
+        <th>زمان (UTC)</th>
+        <th>نوع</th>
+        <th>فایل اکسل / مبدا</th>
+        <th>محصول</th>
+        <th>کاربر</th>
+        <th>حجم</th>
+        <th>عملیات</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for b in system_backups %}
+      <tr>
+        <td>{{ b.created_at|date:"Y-m-d H:i:s" }}</td>
+        <td>
+          {% if b.kind == "pre_import" %}قبل از اعمال اکسل
+          {% elif b.kind == "pre_restore" %}بکاپ ایمنی قبل از بازگردانی
+          {% else %}{{ b.kind }}{% endif %}
+        </td>
+        <td>{{ b.filename|default:b.name }}</td>
+        <td>{{ b.product_name|default:"—" }}</td>
+        <td>{{ b.username|default:"—" }}</td>
+        <td>{{ b.size_display }}</td>
+        <td style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button type="button" class="button js-restore-backup"
+                  data-backup="{{ b.name }}" data-label="{{ b.filename|default:b.name }}"
+                  style="background:#ba2121; color:#fff; border-color:#ba2121; cursor:pointer;">
+            بازگردانی کل سیستم
+          </button>
+          <a href="{% url 'admin:pricing_priceimportlog_download_backup' b.name %}" class="button">دانلود</a>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p>هنوز بکاپ کاملی گرفته نشده است.</p>
+  {% endif %}
+</div>
+
+<script>
+(function () {
+  var form = document.getElementById("restore-backup-form");
+  var input = document.getElementById("restore-backup-input");
+  if (!form || !input) return;
+  document.addEventListener("click", function (event) {
+    var btn = event.target.closest(".js-restore-backup");
+    if (!btn) return;
+    var name = btn.getAttribute("data-backup");
+    var label = btn.getAttribute("data-label") || name;
+    if (!name) return;
+    if (window.confirm("آیا مطمئنی می‌خواهی کل دیتابیس سیستم به بکاپ «" + label + "» برگردانده شود؟")) {
+      input.value = name;
+      form.submit();
+    }
+  });
+})();
+</script>
+{% endif %}
+{% endblock %}
