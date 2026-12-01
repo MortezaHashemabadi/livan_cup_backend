@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.db import models
 from django.core.exceptions import ValidationError
 from django.utils import timezone
@@ -51,3 +52,26 @@ class Discount(models.Model):
 
     def __str__(self):
         return self.name
+
+
+class PriceImportLog(models.Model):
+    """هر بار آپلود لیست قیمت Excel یک ردیف می‌سازد؛ برای پیگیری و برگرداندن قیمت‌ها."""
+    created_at = models.DateTimeField(auto_now_add=True)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    product = models.ForeignKey(Product, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    filename = models.CharField(max_length=255, blank=True)
+    percent = models.DecimalField(max_digits=6, decimal_places=2, default=0)
+    rounding_step = models.PositiveIntegerField(default=50)
+    sync_stock = models.BooleanField(default=False)
+    updated_count = models.PositiveIntegerField(default=0)
+    # [{variant_id, sku, tier_id, old, new, stock_old, stock_new, ...}]
+    changes = models.JSONField(default=list)
+    rolled_back = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ['-created_at']
+        verbose_name = 'آپلود لیست قیمت'
+        verbose_name_plural = 'آپلودهای لیست قیمت'
+
+    def __str__(self):
+        return f"{self.created_at:%Y-%m-%d %H:%M} — {self.filename or 'بدون نام'} ({self.updated_count} تغییر)"

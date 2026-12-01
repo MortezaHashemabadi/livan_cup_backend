@@ -1,0 +1,95 @@
+{% extends "admin/base_site.html" %}
+{% block breadcrumbs %}
+<div class="breadcrumbs">
+  <a href="{% url 'admin:index' %}">خانه</a> &rsaquo;
+  <a href="{% url 'admin:pricing_priceimportlog_changelist' %}">آپلودهای لیست قیمت</a> &rsaquo;
+  {% if preview %}پیش‌نمایش{% else %}آپلود جدید{% endif %}
+</div>
+{% endblock %}
+
+{% block content %}
+<div dir="rtl" style="text-align:right">
+{% if preview %}
+  <h2>پیش‌نمایش تغییرات — {{ product.name }}</h2>
+  <p>فایل: <strong>{{ filename }}</strong> · درصد افزایش: <strong>{{ percent }}%</strong> · گرد کردن به مضرب <strong>{{ step }}</strong> تومان{% if sync_stock %} · همگام‌سازی موجودی فعال{% endif %}</p>
+  <p>
+    <strong>{{ plan.price_changes|length }}</strong> قیمت تغییر می‌کند ·
+    <strong>{{ plan.unchanged }}</strong> بدون تغییر ·
+    <strong>{{ plan.stock_changes|length }}</strong> تغییر موجودی ·
+    <strong>{{ plan.creations|length }}</strong> واریانت جدید ·
+    <strong>{{ plan.cards|length }}</strong> کارت محصول ·
+    <strong>{{ plan.missing|length }}</strong> خانه‌ی دارای قیمت بدون واریانت ·
+    <strong>{{ plan.skipped|length }}</strong> رد شده
+  </p>
+
+  {% if plan.errors %}
+  <p class="errornote">فایل خطا دارد و قابل اعمال نیست. خطاها را در فایل اصلاح کن و دوباره آپلود کن:</p>
+  <ul class="errorlist">{% for e in plan.errors %}<li>{{ e }}</li>{% endfor %}</ul>
+  {% endif %}
+
+  {% if plan.skipped %}
+  <h3>رد شده (چند پله قیمت دارد)</h3>
+  <ul>{% for s in plan.skipped %}<li>{{ s.sku }} — {{ s.reason }}</li>{% endfor %}</ul>
+  {% endif %}
+
+  {% if plan.missing %}
+  <details><summary><strong>{{ plan.missing|length }} خانه‌ی دارای قیمت که واریانتی برایش ساخته نشده</strong> (اعمال نمی‌شوند)</summary>
+    <ul>{% for m in plan.missing %}<li>{{ m.cell }}: {{ m.text }} — {{ m.price }}{% if m.reason %} <em>({{ m.reason }})</em>{% endif %}</li>{% endfor %}</ul>
+  </details>
+  {% endif %}
+
+  {% if plan.creations %}
+  <h3>{{ plan.creations|length }} واریانت جدید ساخته می‌شود</h3>
+  <div class="module"><table style="width:100%">
+    <thead><tr><th>SKU</th><th>خانه</th><th>مشخصات</th><th>قیمت</th><th>حداقل تیراژ</th></tr></thead>
+    <tbody>{% for c in plan.creations %}<tr><td>{{ c.sku }}</td><td>{{ c.cell }}</td><td>{{ c.text }}</td><td>{{ c.new }}</td><td>{{ c.min_quantity }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+  {% endif %}
+
+  {% if plan.cards %}
+  <h3>قیمت «از ...» کارت‌های محصول</h3>
+  <div class="module"><table style="width:100%">
+    <thead><tr><th>کارت</th><th>قیمت قبلی</th><th>قیمت جدید</th></tr></thead>
+    <tbody>{% for c in plan.cards %}<tr><td>{{ c.name }}</td><td>{% if c.old %}{{ c.old }}{% else %}—{% endif %}</td><td>{{ c.new }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+  {% endif %}
+
+  {% if rows %}
+  <div class="module"><table style="width:100%">
+    <thead><tr><th>SKU</th><th>خانه</th><th>قیمت قبلی</th><th>قیمت جدید</th><th>تغییر</th><th>موجودی</th></tr></thead>
+    <tbody>
+    {% for row in rows %}
+      <tr>
+        <td>{{ row.sku }}</td><td>{{ row.cell }}</td>
+        <td>{% if row.old %}{{ row.old }}{% else %}—{% endif %}</td>
+        <td>{% if row.new %}{{ row.new }}{% else %}—{% endif %}</td>
+        <td>{% if row.delta != None %}{{ row.delta }}%{% elif row.new %}جدید{% endif %}</td>
+        <td>{% if row.stock_new == "out_of_stock" %}ناموجود می‌شود{% elif row.stock_new == "in_stock" %}موجود می‌شود{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% elif not plan.creations and not plan.cards %}
+  <p>هیچ تغییری برای اعمال نیست.</p>
+  {% endif %}
+
+  <form method="post" action="{% url 'admin:pricing_priceimportlog_confirm' %}" style="margin-top:16px">
+    {% csrf_token %}
+    <input type="hidden" name="token" value="{{ plan.token }}">
+    {% if can_apply %}
+      <input type="submit" class="default" value="تأیید و اعمال">
+    {% endif %}
+    <a href="{% url 'admin:pricing_priceimportlog_upload' %}" class="button">انصراف / آپلود دوباره</a>
+  </form>
+
+{% else %}
+  <h2>آپلود لیست قیمت Excel</h2>
+  <p>فایل Excel لیست قیمت (همان قالب لیست قیمت ساک دستی) را انتخاب کن. بعد از آپلود اول پیش‌نمایش تغییرات را می‌بینی و فقط با تأیید تو اعمال می‌شود.</p>
+  <form method="post" enctype="multipart/form-data">
+    {% csrf_token %}
+    {{ form.as_p }}
+    <input type="submit" class="default" value="آپلود و پیش‌نمایش">
+  </form>
+{% endif %}
+</div>
+{% endblock %}
