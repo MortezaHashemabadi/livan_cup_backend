@@ -6,7 +6,20 @@ from rest_framework.test import APIClient
 def api_client():
     return APIClient()
 
-import pytest
+
+@pytest.fixture(scope="session", autouse=True)
+def _override_test_settings():
+    from django.conf import settings
+    from django.test import override_settings
+
+    with override_settings(
+        STORAGES={
+            **settings.STORAGES,
+            "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
+        },
+        SECURE_SSL_REDIRECT=False,
+    ):
+        yield
 
 
 @pytest.fixture(scope="session")
