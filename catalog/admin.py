@@ -143,11 +143,20 @@ class VariantOptionGroupAdmin(admin.ModelAdmin):
 @admin.register(ProductVariant)
 class ProductVariantAdmin(admin.ModelAdmin):
     form = ProductVariantAdminForm
-    list_display = ['id','sku', 'product', 'stock_status','sales_count', 'is_active']
+    list_display = ['id', 'display_attribute_values', 'product', 'stock_status', 'sales_count', 'is_active']
+    list_display_links = ['id', 'display_attribute_values']
     list_filter = ['product']
     filter_horizontal = ['attribute_values', 'related_variants']
     inlines = [PriceTierInline, VariantOptionGroupInline]
-    search_fields = ['sku']
+    search_fields = ['sku', 'attribute_values__value']
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).select_related('product').prefetch_related('attribute_values')
+
+    @admin.display(description="ویژگی‌ها")
+    def display_attribute_values(self, obj):
+        values = [av.value for av in obj.attribute_values.all()]
+        return " | ".join(values) if values else "—"
 
 
 @admin.register(ProductCard)

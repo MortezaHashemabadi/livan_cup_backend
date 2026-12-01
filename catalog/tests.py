@@ -231,3 +231,40 @@ def test_add_bag_options_links_central_prices_and_keeps_admin_edits(db):
     assert basket.price == 2700
     assert get_unit_price(variant, 10, [basket.id]) == 12700
     assert VariantOptionChoice.objects.filter(group__variant=variant, name="زنبیلی").count() == 1
+
+
+@pytest.mark.django_db
+def test_product_variant_admin_shows_attribute_values_only_and_filters_by_product(client):
+    from django.urls import reverse
+    from accounts.models import User
+
+    cat = Category.objects.create(name="لیوان")
+    cap = Attribute.objects.create(name="ظرفیت", slug="capacity")
+    mat = Attribute.objects.create(name="جنس", slug="material")
+    v_cap1 = AttributeValue.objects.create(attribute=cap, value="60cc")
+    v_cap2 = AttributeValue.objects.create(attribute=cap, value="120cc")
+    v_mat = AttributeValue.objects.create(attribute=mat, value="گلاسه")
+
+    p1 = Product.objects.create(category=cat, name="لیوان اول")
+    p2 = Product.objects.create(category=cat, name="لیوان دوم")
+    var1 = ProductVariant.objects.create(product=p1, sku="SKU-HIDDEN-1")
+    var1.attribute_values.add(v_cap1, v_mat)
+    var2 = ProductVariant.objects.create(product=p2, sku="SKU-HIDDEN-2")
+    var2.attribute_values.add(v_cap2)
+
+    admin_user = User.objects.create_superuser(phone="09120000099", password="pass12345")
+    client.force_login(admin_user)
+
+    url = reverse("admin:catalog_productvariant_changelist")
+    res = client.get(url)
+    assert res.status_code == 200
+    html = res.content.decode("utf-8")
+    assert "60cc | گلاسه" in html
+    assert "ظرفیت: 60cc" not in html
+    assert "SKU-HIDDEN-1" not in html
+
+    filtered = client.get(f"{url}?product__id__exact={p1.id}")
+    assert filtered.status_code == 200
+    f_html = filtered.content.decode("utf-8")
+    assert "60cc | گلاسه" in f_html
+    assert "120cc" not in f_html
