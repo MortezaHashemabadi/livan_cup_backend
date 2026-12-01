@@ -144,6 +144,7 @@ class VariantOptionGroupAdmin(admin.ModelAdmin):
 class ProductVariantAdmin(admin.ModelAdmin):
     form = ProductVariantAdminForm
     list_display = ['id','sku', 'product', 'stock_status','sales_count', 'is_active']
+    list_filter = ['product']
     filter_horizontal = ['attribute_values', 'related_variants']
     inlines = [PriceTierInline, VariantOptionGroupInline]
     search_fields = ['sku']
