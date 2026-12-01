@@ -36,7 +36,7 @@ class RelatedVariantSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = ProductVariant
-        fields = ['id', 'sku', 'attribute_values', 'stock_status', 'images', 'product_name', 'product_slug', 'price_tiers']
+        fields = ['id', 'sku', 'description', 'attribute_values', 'stock_status', 'images', 'product_name', 'product_slug', 'price_tiers']
 
     def get_images(self, obj):
         return ProductImageSerializer(_resolve_variant_images(obj), many=True).data
@@ -87,7 +87,7 @@ class ProductVariantSerializer(serializers.ModelSerializer):
     class Meta:
         model = ProductVariant
         fields = [
-            'id', 'sku', 'attribute_values', 'stock_status', 'available_from',
+            'id', 'sku', 'description', 'attribute_values', 'stock_status', 'available_from',
             'price_tiers', 'images', 'related_variants', 'option_groups',
             'sales_count', 'product_name', 'product_slug','is_listed',
         ]

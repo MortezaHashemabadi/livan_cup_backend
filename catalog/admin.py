@@ -148,7 +148,7 @@ class ProductVariantAdmin(admin.ModelAdmin):
     list_filter = ['product']
     filter_horizontal = ['attribute_values', 'related_variants']
     inlines = [PriceTierInline, VariantOptionGroupInline]
-    search_fields = ['sku', 'attribute_values__value']
+    search_fields = ['sku', 'description', 'attribute_values__value']
 
     def get_queryset(self, request):
         return super().get_queryset(request).select_related('product').prefetch_related('attribute_values')

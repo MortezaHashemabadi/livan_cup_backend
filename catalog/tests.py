@@ -268,3 +268,17 @@ def test_product_variant_admin_shows_attribute_values_only_and_filters_by_produc
     f_html = filtered.content.decode("utf-8")
     assert "60cc | گلاسه" in f_html
     assert "120cc" not in f_html
+
+
+@pytest.mark.django_db
+def test_product_variant_description_exposed_in_product_detail_api(api_client):
+    cat = Category.objects.create(name="لیوان کاغذی")
+    product = Product.objects.create(category=cat, name="لیوان اختصاصی", description="توضیح کلی محصول")
+    v1 = ProductVariant.objects.create(product=product, sku="V-DESC-1", description="توضیح اختصاصی وریانت اول")
+    v2 = ProductVariant.objects.create(product=product, sku="V-DESC-2")
+
+    res = api_client.get(f"/api/catalog/products/{product.slug}/")
+    assert res.status_code == 200
+    by_id = {v["id"]: v for v in res.data["variants"]}
+    assert by_id[v1.id]["description"] == "توضیح اختصاصی وریانت اول"
+    assert by_id[v2.id]["description"] == ""

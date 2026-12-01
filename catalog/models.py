@@ -101,6 +101,7 @@ class ProductVariant(models.Model):
     is_designable = models.BooleanField(default=False)
     is_listed = models.BooleanField(default=False)
     sales_count = models.PositiveIntegerField(default=0, db_index=True)
+    description = models.TextField(blank=True)
 
     def __str__(self):
         values = ", ".join(
